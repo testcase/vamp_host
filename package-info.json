@@ -1,6 +1,6 @@
 {
 	"author" : "Todd Ingalls",
-	"description" : "The vamp.host~ object hosts Vamp audio analysis plugins in Max: load any installed vamp plugin by name, run a buffer~ through it, and receive features and statistics as dictionaries.",
+	"description" : "The vamp.host~ object hosts Vamp audio analysis plugins in Max: load any installed vamp plugin by name, run it on a buffer~, and receive features and statistics as dictionaries.",
 	"max_version_min" : "8.0", "max_version_max" : "none",
 	"name" : "vamp_host",
 	"os" : {
