@@ -50,8 +50,8 @@
 		</method>
 
 		<method name='getprograms'>
-			<digest>Get Programs </digest>
-			<description>Get Programs </description>
+			<digest>Report the loaded plugin's programs out the right outlet as a programs dictionary message </digest>
+			<description>Report the loaded plugin's programs out the right outlet as a programs dictionary message </description>
 		</method>
 
 		<method name='stats'>

@@ -320,7 +320,7 @@ public:
         }
     };
     
-    message<> getprograms { this, "getprograms", "Get Programs",
+    message<> getprograms { this, "getprograms", "Report the loaded plugin's programs out the right outlet as a programs dictionary message",
         
         MIN_FUNCTION {
             if(m_plugin) {
@@ -331,6 +331,8 @@ public:
                 for(auto i=0;i<programs.size();i++) {
                     program_dict[i] = symbol(programs[i]);
                 }
+                
+                pluginfo.send("programs", "dictionary", program_dict.name());
                 
             } else {
                 cerr << "no vamp plugin loaded" << endl;
