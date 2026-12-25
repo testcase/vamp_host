@@ -5,6 +5,7 @@
 ///
 
 #include "c74_min.h"
+#include "vamp.hpp"
 #include <vamp-hostsdk/PluginHostAdapter.h>
 #include <vamp-hostsdk/PluginInputDomainAdapter.h>
 #include <vamp-hostsdk/PluginSummarisingAdapter.h>
@@ -45,6 +46,8 @@ public:
     MIN_TAGS		{"analysis"};
     MIN_AUTHOR		{"Todd Ingalls"};
     MIN_RELATED		{"vst~"};
+
+    MIN_DISCUSSION	{"Runs a named buffer~ through any installed Vamp audio analysis plugin and reports the results as dictionaries. Load with plug -- the plugins message lists the installed plugin keys, and getinfo reports the loaded plugin's identifier, parameters and outputs. bang analyzes the whole buffer in block_size chunks and sends one dictionary out the left outlet keyed by output identifier: each feature carries timestamp and duration in seconds, an optional label, and its values. Every plugin is loaded through the ADAPT_ALL adapters: frequency-domain plugins get windowed spectra (the transform is bqfft, vDSP on macOS, matching KissFFT's unscaled conventions exactly, so results are identical to the classic KissFFT host), differing channel counts and step sizes are adapted, and outputs are summarised when enable_summary is on. stats or a query dictionary reports running statistics (mean, min, max, variance, stddev, skewness, kurtosis) over ranges for every output. setparam and getparam edit parameters by identifier. The plugin is always instantiated at the buffer's own sample rate, so analysis of a buffer recorded at another rate is pitch-correct."};
 
     inlet<>  input	{ this, "configuration and processing input" };
     outlet<> analysis	{ this, "(dictionary) output dictionary containing analysis of buffer" };

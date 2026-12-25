@@ -48,6 +48,14 @@ ctest --test-dir build -C Release
 
 runs the regression suite (the bqfft/vamp_kiss_* FFT parity tests and the object unit test).
 
+## Reference pages
+
+`docs/` is not tracked: the reference pages are build artifacts, regenerated on every build by the tools in `source/tools/docgen/` (stock `doc_generate` against the min-api mock kernel, plus an enhancement pass that adds attribute defaults, enum lists, list sizes and the class `<discussion>` -- see `source/tools/docgen/vamp_docgen.hpp` and the `MIN_DISCUSSION` macro in `source/projects/shared/vamp.hpp`). The generator runs as a POST_BUILD step of the external, so the page always ends up newer than the .mxo and `doc_update` inside Max leaves the enhanced page alone.
+
+## Releases
+
+Pushing a tag of the form `v1.0.0` triggers the GitHub Actions workflows in `.github/workflows/` on both macOS and Windows: they build, run the tests, stamp the tag's version into package-info.json, and attach the zipped package (with the freshly generated docs/) to a GitHub release with the same name. Manual workflow runs only build and upload an artifact. Branch pushes do not trigger CI.
+
 ## Contributors / Acknowledgements
 
 Todd Ingalls testcase@asu.edu
