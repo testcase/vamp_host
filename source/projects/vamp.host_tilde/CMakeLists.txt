@@ -115,6 +115,13 @@ include(${C74_MIN_API_DIR}/test/min-object-unittest.cmake)
 if (TARGET ${TEST_NAME})
     target_link_libraries(${TEST_NAME} PRIVATE vamp::hostsdk)
 
+    # and on Windows the same headless link-completion stubs as the docgen
+    # (mock-kernel-exe link completion, an empty TU on other platforms --
+    # see the file)
+    target_sources(${TEST_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/docgen/docgen_win_stubs.cpp
+    )
+
     if (APPLE)
         # the object reads buffer~; those MSP symbols are never called
         # under the mock kernel, so resolve them weakly like the docgens
