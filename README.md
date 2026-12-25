@@ -1,4 +1,4 @@
-# vamp
+# vamp_host
 This package was created using the Min-DevKit for Max, an API and supporting tools for writing externals in modern C++.
 It also utilizes the [vamp-plugin-sdk](https://github.com/vamp-plugins/vamp-plugin-sdk). You can read more about vamp plugins [here.](https://www.vamp-plugins.org)
 The host SDK's KissFFT is replaced at build time by [bqfft](https://github.com/breakfastquay/bqfft) + [bqvec](https://github.com/breakfastquay/bqvec) (vDSP on macOS, its built-in double-precision FFT elsewhere) -- see `source/cmake/vamp_deps.cmake` and `source/fft/FFTimpl_bqfft.cpp`.
@@ -18,8 +18,8 @@ You will also need to install a recent version of [CMake](https://cmake.org/down
 ## Building
 
 0. Clone this repo **into Max's Packages folder**. 
-   Make sure you clone recursively so that all sub-modules are properly initiated : `git clone https://github.com/testcase/vamp.git --recursive`
-1. In the Terminal or Console app of your choice, change directories (cd) into the vamp folder you cloned/installed in step 0.
+   Make sure you clone recursively so that all sub-modules are properly initiated : `git clone https://github.com/testcase/vamp_host.git --recursive`
+1. In the Terminal or Console app of your choice, change directories (cd) into the vamp_host folder you cloned/installed in step 0.
 2. Configure and build with the CMake presets (the `build/` folder is created in place):
 
 ### Mac 

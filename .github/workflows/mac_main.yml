@@ -40,30 +40,30 @@ jobs:
 
     - name: zip package
       run: |
-        mkdir vamp
-        mv ./docs ./vamp
-        mv ./externals ./vamp
-        mv ./help ./vamp
-        mv ./javascript ./vamp
-        mv ./jsextensions ./vamp
-        mv ./patchers ./vamp
-        mv ./icon.png ./vamp
-        mv ./LICENSE ./vamp
-        mv ./README.md ./vamp
-        mv ./package-info.json ./vamp
-        zip -r vamp_mac.zip vamp
+        mkdir vamp_host
+        mv ./docs ./vamp_host
+        mv ./externals ./vamp_host
+        mv ./help ./vamp_host
+        mv ./javascript ./vamp_host
+        mv ./jsextensions ./vamp_host
+        mv ./patchers ./vamp_host
+        mv ./icon.png ./vamp_host
+        mv ./LICENSE ./vamp_host
+        mv ./README.md ./vamp_host
+        mv ./package-info.json ./vamp_host
+        zip -r vamp_host_mac.zip vamp_host
 
     - name: upload artifact (manual runs)
       if: github.event_name == 'workflow_dispatch'
       uses: actions/upload-artifact@v4
       with:
-        name: vamp-macos
-        path: vamp_mac.zip
+        name: vamp_host-macos
+        path: vamp_host_mac.zip
 
     - name: create release
       if: startsWith(github.ref, 'refs/tags/')
       uses: softprops/action-gh-release@v2
       with:
         tag_name: ${{ github.ref_name }}
-        files: vamp_mac.zip
+        files: vamp_host_mac.zip
         token: ${{ secrets.GITHUB_TOKEN }}
