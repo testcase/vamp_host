@@ -91,6 +91,12 @@ endif()
 # include (the only line that needs changing) pointed at our bqfft-backed
 # implementation. Everything else is byte-identical to the SDK's file, so
 # the generated copy tracks upstream SDK updates automatically.
+# The second rewrite replaces the SDK's one round() call with arithmetic:
+# on Windows jitlib.lib (linked into every external by max-posttarget)
+# exports a C round() that collides with the UCRT's (LNK2005: round
+# already defined) as soon as anything in the link references it, so the
+# whole linked package must be free of CRT round references. The rate is
+# always positive, so the +0.5 truncation rounds identically.
 file(READ "${VAMP_SDK_DIR}/src/vamp-hostsdk/PluginInputDomainAdapter.cpp" VAMP_IDA_CONTENT)
 string(REPLACE
     "\"../vamp-sdk/FFTimpl.cpp\""
@@ -103,6 +109,19 @@ if(VAMP_IDA_CONTENT_GEN STREQUAL "${VAMP_IDA_CONTENT}")
         "PluginInputDomainAdapter.cpp -- the upstream file changed. Update "
         "the string(REPLACE) in source/cmake/vamp_deps.cmake to match it.")
 endif()
+string(FIND "${VAMP_IDA_CONTENT_GEN}" "roundedRate = (unsigned int)round(m_inputSampleRate);" VAMP_IDA_ROUND_POS)
+if(VAMP_IDA_ROUND_POS EQUAL -1)
+    message(FATAL_ERROR
+        "vamp_deps.cmake could not find the round(m_inputSampleRate) call in "
+        "the SDK's PluginInputDomainAdapter.cpp -- the upstream file "
+        "changed. Update the second string(REPLACE) in source/cmake/"
+        "vamp_deps.cmake to match it.")
+endif()
+string(REPLACE
+    "roundedRate = (unsigned int)round(m_inputSampleRate);"
+    "roundedRate = (unsigned int)(m_inputSampleRate + 0.5);"
+    VAMP_IDA_CONTENT_GEN
+    "${VAMP_IDA_CONTENT_GEN}")
 set(VAMP_IDA_GENERATED "${CMAKE_BINARY_DIR}/generated/PluginInputDomainAdapter.cpp")
 file(WRITE "${VAMP_IDA_GENERATED}" "${VAMP_IDA_CONTENT_GEN}")
 

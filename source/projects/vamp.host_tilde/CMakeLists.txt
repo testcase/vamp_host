@@ -41,17 +41,6 @@ endif ()
 
 include(${C74_MIN_API_DIR}/script/min-posttarget.cmake)
 
-if (MSVC)
-    # A plain (non-Jitter) object: max-posttarget links jitlib.lib into
-    # every external, but jitlib.dll exports a C round() that collides
-    # with the UCRT's (LNK2005: round already defined) as soon as the
-    # object references round() -- and this object never calls Jitter
-    # (nothing in the binary binds a _jit symbol). Drop it from the link.
-    get_target_property(VAMP_LINK_LIBS ${PROJECT_NAME} LINK_LIBRARIES)
-    list(FILTER VAMP_LINK_LIBS EXCLUDE REGEX "jitlib")
-    set_target_properties(${PROJECT_NAME} PROPERTIES LINK_LIBRARIES "${VAMP_LINK_LIBS}")
-endif ()
-
 
 #############################################################
 # REFERENCE PAGE GENERATOR

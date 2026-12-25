@@ -799,7 +799,7 @@ private:
                 } else if (desc.sampleType == Plugin::OutputDescriptor::FixedSampleRate) {
                     int n = featureCount + 1;
                     if (f.hasTimestamp) {
-                        n = int(round(toSeconds(f.timestamp) * desc.sampleRate));
+                        n = int(toSeconds(f.timestamp) * desc.sampleRate + 0.5);
                     }
                     rt = RealTime::fromSeconds(double(n) / desc.sampleRate);
                     haveRt = true;
@@ -864,7 +864,7 @@ private:
                 } else if (desc.sampleType == Plugin::OutputDescriptor::FixedSampleRate) {
                     int n = featureCount + 1;
                     if (f.hasTimestamp) {
-                        n = int(round(toSeconds(f.timestamp) * desc.sampleRate));
+                        n = int(toSeconds(f.timestamp) * desc.sampleRate + 0.5);
                     }
                     rt = RealTime::fromSeconds(double(n) / desc.sampleRate);
                     haveRt = true;
