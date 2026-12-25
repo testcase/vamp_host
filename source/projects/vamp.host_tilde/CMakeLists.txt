@@ -1,12 +1,11 @@
 # Copyright 2018 The Min-DevKit Authors. All rights reserved.
 # Use of this source code is governed by the MIT License found in the License.md file.
 
-cmake_minimum_required(VERSION 3.0)
+cmake_minimum_required(VERSION 3.10...3.31)
+set(AUTHOR_DOMAIN "org.tenuous")
+set(COPYRIGHT_STRING "Copyright (c) 2026 Todd Ingalls")
 
 set(C74_MIN_API_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../min-api)
-set(C74_MIN_LIB_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../../min-lib/include)
-set(VAMP_HOST_INCLUDES ../../vamp-plugin-sdk)
-set(VAMP_HOST_SOURCE_DIR ../../vamp-plugin-sdk/src/vamp-hostsdk)
 
 include(${C74_MIN_API_DIR}/script/min-pretarget.cmake)
 
@@ -15,36 +14,23 @@ include(${C74_MIN_API_DIR}/script/min-pretarget.cmake)
 # MAX EXTERNAL
 #############################################################
 
-
-include_directories( 
-	"${C74_INCLUDES}"
-	"${C74_MIN_LIB_INCLUDES}"
-	"${VAMP_HOST_INCLUDES}"
-	
-)
-
-
 set( SOURCE_FILES
 	${PROJECT_NAME}.cpp
-	${VAMP_HOST_SOURCE_DIR}/Files.cpp
-	${VAMP_HOST_SOURCE_DIR}/PluginHostAdapter.cpp
-	${VAMP_HOST_SOURCE_DIR}/RealTime.cpp
-	${VAMP_HOST_SOURCE_DIR}/PluginBufferingAdapter.cpp
-	${VAMP_HOST_SOURCE_DIR}/PluginChannelAdapter.cpp
-	${VAMP_HOST_SOURCE_DIR}/PluginInputDomainAdapter.cpp
-	${VAMP_HOST_SOURCE_DIR}/PluginLoader.cpp
-	${VAMP_HOST_SOURCE_DIR}/PluginSummarisingAdapter.cpp
-	${VAMP_HOST_SOURCE_DIR}/PluginWrapper.cpp
-	${VAMP_HOST_SOURCE_DIR}/host-c.cpp
-	${VAMP_HOST_SOURCE_DIR}/acsymbols.c
 )
 
-
-add_library( 
-	${PROJECT_NAME} 
+add_library(
+	${PROJECT_NAME}
 	MODULE
 	${SOURCE_FILES}
 )
+
+# The vamp-plugin-sdk host SDK (with bqfft behind the vamp_kiss_* API)
+# and the bqfft/bqvec FFT backend. See source/cmake/vamp_deps.cmake.
+target_link_libraries(${PROJECT_NAME} PRIVATE vamp::hostsdk)
+
+if (MSVC)
+	target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
+endif ()
 
 
 include(${C74_MIN_API_DIR}/script/min-posttarget.cmake)
@@ -55,3 +41,25 @@ include(${C74_MIN_API_DIR}/script/min-posttarget.cmake)
 #############################################################
 
 include(${C74_MIN_API_DIR}/test/min-object-unittest.cmake)
+
+# The unit test compiles the object source, so it needs the SDK headers
+# and the hostsdk symbols as well (the harness links only mock_kernel).
+# (VAMP_SDK_DIR comes from source/cmake/vamp_deps.cmake.)
+if (TARGET ${TEST_NAME})
+    target_link_libraries(${TEST_NAME} PRIVATE vamp::hostsdk)
+
+    if (APPLE)
+        # the object reads buffer~; those MSP symbols are never called
+        # under the mock kernel, so resolve them weakly like the docgens
+        # in mlmat do
+        set_target_properties(${TEST_NAME} PROPERTIES
+            LINK_FLAGS "-Wl,-F'${MAX_SDK_MSP_INCLUDES}', -weak_framework MaxAudioAPI")
+    endif ()
+
+    # the harness points the test binary at the source tree's tests/
+    # directory; keep it in the build tree instead
+    set_target_properties(${TEST_NAME} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tests"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/tests")
+endif ()

@@ -1,6 +1,7 @@
 # vamp
 This package was created using the Min-DevKit for Max, an API and supporting tools for writing externals in modern C++.
-It also utilizes the [vamp-plugin-sdk](https://github.com/c4dm/vamp-plugin-sdk). You can read more about vamp plugins [here.](https://www.vamp-plugins.org)
+It also utilizes the [vamp-plugin-sdk](https://github.com/vamp-plugins/vamp-plugin-sdk). You can read more about vamp plugins [here.](https://www.vamp-plugins.org)
+The host SDK's KissFFT is replaced at build time by [bqfft](https://github.com/breakfastquay/bqfft) + [bqvec](https://github.com/breakfastquay/bqvec) (vDSP on macOS, its built-in double-precision FFT elsewhere) -- see `source/cmake/vamp_deps.cmake` and `source/fft/FFTimpl_bqfft.cpp`.
 
 
 
@@ -8,44 +9,44 @@ It also utilizes the [vamp-plugin-sdk](https://github.com/c4dm/vamp-plugin-sdk).
 
 You will need a compiler:
 
-* On the Mac this means **Xcode 9 or later** (you can get from the App Store for free). 
-* On Windows this means **Visual Studio 2017** (you can download a free version from Microsoft). The installer for Visual Studio 2017 offers an option to install Git, which you should choose to do.
+* On the Mac this means **Xcode 10 or later** (you can get from the App Store for free). 
+* On Windows this means **Visual Studio 2022** (you can download a free version from Microsoft). The installer for Visual Studio offers an option to install Git, which you should choose to do.
 
 
-You will also need to install a recent version of [CMake](https://cmake.org/download/) (version 3.19 or higher).
+You will also need to install a recent version of [CMake](https://cmake.org/download/) (version 3.21 or higher).
 
 ## Building
 
 0. Clone this repo **into Max's Packages folder**. 
    Make sure you clone recursively so that all sub-modules are properly initiated : `git clone https://github.com/testcase/vamp.git --recursive`
 1. In the Terminal or Console app of your choice, change directories (cd) into the vamp folder you cloned/installed in step 0.
-2. `mkdir build` to create a folder with your various build files
-3. `cd build` to put yourself into that folder
-4. Now you can generate the projects for your choosen build environment:
+2. Configure and build with the CMake presets (the `build/` folder is created in place):
 
 ### Mac 
 
-Run `cmake -G Xcode ..`
+```
+cmake --preset macos
+cmake --build build --config Release
+```
 
-Next run `cmake --build .` or open the Xcode project from this "build" folder and use the GUI.
+This builds universal (x86_64 + arm64) externals. The externals are ad-hoc codesigned by the build itself, so no manual signing is needed.
 
-Note: you can add the `-j4` option where "4" is the number of cores to use.  This can help to speed up your builds, though sometimes the error output is interleaved in such a way as to make troubleshooting more difficult.
-
-If you are running on a Mac M1 machine, you will likely see an error `cannot be loaded due to system security policy` when loading your externals in Max. To resolve this, you can ad-hoc codesign your external with `codesign --force --deep -s - myobject.mxo`.
+If you add or change CMake files, re-run `cmake --preset macos` before building: the Xcode generator does not re-run CMake during a build.
 
 ### Windows
 
-You can run `cmake --help` to get a list of the options available.  Assuming some version of Visual Studio 2019, the commands to generate the projects will look like this: 
+```
+cmake --preset windows
+cmake --build build --config Release
+```
 
-`cmake -G "Visual Studio 16 2019" ..`
+### Tests
 
-Or using Visual Studio 2017 it will look like this:
+```
+ctest --test-dir build -C Release
+```
 
-`cmake -G "Visual Studio 15 2017 Win64" ..`
-
-Having generated the projects, you can now build by opening the .sln file in the build folder with the Visual Studio app (just double-click the .sln file) or you can build on the command line like this:
-
-`cmake --build . --config Release`
+runs the regression suite (the bqfft/vamp_kiss_* FFT parity tests and the object unit test).
 
 ## Contributors / Acknowledgements
 

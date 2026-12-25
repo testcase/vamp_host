@@ -1,6 +1,12 @@
 [submodule "source/vamp-plugin-sdk"]
 	path = source/vamp-plugin-sdk
-	url = https://github.com/c4dm/vamp-plugin-sdk.git
+	url = https://github.com/vamp-plugins/vamp-plugin-sdk.git
 [submodule "source/min-api"]
 	path = source/min-api
 	url = https://github.com/Cycling74/min-api.git
+[submodule "source/bqfft"]
+	path = source/bqfft
+	url = https://github.com/breakfastquay/bqfft.git
+[submodule "source/bqvec"]
+	path = source/bqvec
+	url = https://github.com/breakfastquay/bqvec.git
