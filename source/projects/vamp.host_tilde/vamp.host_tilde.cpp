@@ -32,6 +32,72 @@ toSeconds(const RealTime &time)
     return time.sec + double(time.nsec + 1) / 1000000000.0;
 }
 
+// ---- raw dictionary emission -------------------------------------------
+//
+// All outgoing dictionaries follow the ownership pattern proven by mlmat's
+// modal stack: nested dictionaries are raw dictionary_new() objects donated
+// to their parent with dictionary_appenddictionary (the parent owns them
+// from then on -- we never free them), and the top-level dictionary of each
+// emission is registered under a fresh unique name for the "dictionary
+// <name>" message convention, then released with dictobj_release() after the
+// synchronous send -- the receiving [dict] retains it by name during the
+// send, so it lives exactly as long as the receiver holds it and unregisters
+// itself when the last reference goes away. Nothing is wrapper-freed.
+//
+// The previous min::dict-based pattern (every dictionary a registered
+// dict{symbol(true)} whose wrapper destructor called object_free()) froze
+// Max at the first plug: object_free() on a registered dictionary
+// unregisters and tears it down immediately (ext_dictobj.h), so each nested
+// child was destroyed a second time when its parent's entry list was
+// cleared. The second free ran on recycled memory and its entry-list mutex
+// never released -- the stackshot's endless __psynch_mutexwait inside
+// linklist_clear under the getinfo teardown.
+
+// Create a fresh dictionary registered under a unique name, ready to be
+// built and sent as "dictionary <name>".
+static c74::max::t_dictionary*
+dict_emit_new(c74::max::t_symbol*& name)
+{
+    c74::max::t_dictionary* d = c74::max::dictionary_new();
+    return c74::max::dictobj_register(d, &name);
+}
+
+// Append a freshly created child dictionary under key and return it. The
+// child is owned by the parent from here on and is never freed by us.
+static c74::max::t_dictionary*
+dict_store_sub(c74::max::t_dictionary* parent, c74::max::t_symbol* key)
+{
+    c74::max::t_dictionary* sub = c74::max::dictionary_new();
+    c74::max::dictionary_appenddictionary(parent, key, reinterpret_cast<c74::max::t_object*>(sub));
+    return sub;
+}
+
+// Numeric-index keys, matching the old min dict[i] addressing ("0", "1"...).
+static c74::max::t_symbol*
+dict_index_key(long index)
+{
+    return c74::max::gensym(std::to_string(index).c_str());
+}
+
+static void
+dict_append_sym(c74::max::t_dictionary* d, const char* key, const std::string& value)
+{
+    c74::max::dictionary_appendsym(d, c74::max::gensym(key), c74::max::gensym(value.c_str()));
+}
+
+static void
+dict_append_float(c74::max::t_dictionary* d, const char* key, double value)
+{
+    c74::max::dictionary_appendfloat(d, c74::max::gensym(key), value);
+}
+
+static void
+dict_append_long(c74::max::t_dictionary* d, const char* key, long value)
+{
+    c74::max::dictionary_appendlong(d, c74::max::gensym(key), value);
+}
+
+
 enum Verbosity {
     PluginIds,
     PluginOutputIds,
@@ -105,89 +171,108 @@ public:
     
     message<> dictionary { this, "dictionary",
         MIN_FUNCTION {
-            c74::max::t_max_err err = c74::max::MAX_ERR_NONE;
+            // The inbound dictionary arrives either as a registered name
+            // (a Max dict object's outlet) or as a dictionary atom
+            // (min-devkit-style senders). Retain whichever form arrives and
+            // release it below -- never freeing a dictionary owned by the
+            // sender.
+            const c74::max::t_atom* a0 = static_cast<const c74::max::t_atom*>(&args[0]);
+            c74::max::t_dictionary* src = nullptr;
 
-            dict d { args[0] };
-            
-            dict summary_dict { symbol(true) };
-            
-            buffer_lock<false> b {m_buffer};
-            
-            c74::max::t_dictionary* max_dict = d.instance();
+            if (c74::max::atomisdictionary(const_cast<c74::max::t_atom*>(a0))) {
+                src = static_cast<c74::max::t_dictionary*>(c74::max::atom_getobj(const_cast<c74::max::t_atom*>(a0)));
+                if (src) {
+                    c74::max::object_retain(reinterpret_cast<c74::max::t_object*>(src));
+                }
+            } else {
+                symbol dict_name { args[0] };
+                src = c74::max::dictobj_findregistered_retain(static_cast<c74::max::t_symbol*>(dict_name));
+            }
 
-            long numkeys = 0;
-            c74::max::t_symbol **keys = NULL;
-            
-            err = c74::max::dictionary_getkeys_ordered( max_dict, &numkeys, &keys);
-            
+            if (!src) {
+                cerr << "not a valid dictionary" << endl;
+                return {};
+            }
+
             if(m_feature_vec.empty()) {
                 cerr << "no features to summarize" << endl;
                 goto out;
             }
-            
-            if(err !=  c74::max::MAX_ERR_NONE) {
-                cerr << "error parsing dictionary" << endl;
-                goto out;
-            }
-            
-            for(auto i=0; i<numkeys; i++){
-                
-                dict query_dict ;
-                dict stats_dict { symbol(true) };
-                double start = 0.0;
-                double end = 0.0;
-                
-                try {
-                    query_dict = dict(static_cast<atom>(d[keys[i]]));
-                    
-                } catch (std::runtime_error& e) {
-                    cerr << e.what() << endl;
-                    return {};
-                }
-               
-    
-                try {
-                    atom timestamp = query_dict.at("timestamp");
-                    if(!IS_NUMBER(timestamp)) {
-                        cerr << "timestamp must be a number" << endl;
-                        goto out;
-                    }
-                    start = float(timestamp);
-                    
-                } catch (std::runtime_error& e) {
-                    cerr << e.what() << endl;
-                }
-                
-                try {
-                    atom duration = query_dict.at("duration");
-                    if(!IS_NUMBER(duration)) {
-                        cerr << "duration must be a number" << endl;
-                        goto out;
-                    }
-                    if(float(duration) == 0.0){
-                        end = b.length_in_seconds();
-                    } else {
-                        end = start + float(duration);
-                    }
-                } catch (std::runtime_error& e) {
-                    cerr << e.what() << endl;
-                }
-                
-                stats_range(stats_dict, start, end);
-                dict_store(summary_dict, keys[i], stats_dict);
-            }
-            
-            
 
-            
-            pluginfo.send("stats", "dictionary",summary_dict.name());
-            
-        out:
-            if(keys) {
-                c74::max::dictionary_freekeys(max_dict, numkeys, keys);
+            {
+                buffer_lock<false> b {m_buffer};
+
+                long numkeys = 0;
+                c74::max::t_symbol **keys = NULL;
+
+                if (c74::max::dictionary_getkeys_ordered(src, &numkeys, &keys) != c74::max::MAX_ERR_NONE) {
+                    cerr << "error parsing dictionary" << endl;
+                    goto out;
+                }
+
+                {
+                    c74::max::t_symbol* name = c74::max::symbol_unique();
+                    c74::max::t_dictionary* summary_dict = dict_emit_new(name);
+                    bool ok = true;
+
+                    for(auto i=0; i<numkeys; i++){
+                        // each entry's value is itself a dictionary naming
+                        // the range to summarize: a timestamp and a duration
+                        c74::max::t_object* subobj = nullptr;
+                        double start = 0.0;
+                        double end = 0.0;
+
+                        if (c74::max::dictionary_getdictionary(src, keys[i], &subobj) != c74::max::MAX_ERR_NONE) {
+                            cerr << "entry is not a dictionary" << endl;
+                            ok = false;
+                            break;
+                        }
+                        c74::max::t_dictionary* query_dict = reinterpret_cast<c74::max::t_dictionary*>(subobj);
+
+                        if (c74::max::dictionary_getfloat(query_dict, c74::max::gensym("timestamp"), &start) != c74::max::MAX_ERR_NONE) {
+                            cerr << "timestamp must be a number" << endl;
+                            ok = false;
+                            break;
+                        }
+
+                        double duration = 0.0;
+                        if (c74::max::dictionary_getfloat(query_dict, c74::max::gensym("duration"), &duration) != c74::max::MAX_ERR_NONE) {
+                            cerr << "duration must be a number" << endl;
+                            ok = false;
+                            break;
+                        }
+
+                        if(duration == 0.0){
+                            end = b.length_in_seconds();
+                        } else {
+                            end = start + duration;
+                        }
+
+                        c74::max::t_dictionary* stats_dict = c74::max::dictionary_new();
+                        stats_range(stats_dict, start, end);
+                        c74::max::dictionary_appenddictionary(summary_dict, keys[i], reinterpret_cast<c74::max::t_object*>(stats_dict));
+                    }
+
+                    if (ok) {
+                        pluginfo.send("stats", "dictionary", symbol(name));
+                    }
+                    c74::max::dictobj_release(summary_dict);
+                }
+
+                if(keys) {
+                    c74::max::dictionary_freekeys(src, numkeys, keys);
+                }
             }
-        
-            
+
+        out:
+            // release the inbound reference without unregistering a
+            // dictionary still owned by its sender
+            if (c74::max::dictobj_namefromptr(src)) {
+                c74::max::dictobj_release(src);
+            } else {
+                c74::max::object_free(reinterpret_cast<c74::max::t_object*>(src));
+            }
+
             return {};
 
         }
@@ -202,33 +287,39 @@ public:
                 cerr << "no features to summarize" << endl;
                 return {};
             }
-            dict summary_dict { symbol(true) };
-            dict stats_dict { symbol(true) };
             buffer_lock<false> b {m_buffer};
     
+            c74::max::t_symbol* name = c74::max::symbol_unique();
+            c74::max::t_dictionary* summary_dict = dict_emit_new(name);
+
             if(args.size() == 0) {
+                c74::max::t_dictionary* stats_dict = c74::max::dictionary_new();
                 stats_buffer(stats_dict);
-                dict_store(summary_dict, 0, stats_dict);
+                c74::max::dictionary_appenddictionary(summary_dict, dict_index_key(0), reinterpret_cast<c74::max::t_object*>(stats_dict));
             } else if ( (args.size() % 2) == 0) {
                 
                 if (!std::all_of(args.cbegin(), args.cend(), [](auto x){ return (x.type() == message_type::float_argument) || (x.type() == message_type::int_argument); })) {
                     cerr << "all arguments to summary should be numbers" << endl;
+                    c74::max::dictobj_release(summary_dict);
                     return {};
                 }
                 
                 for(auto i=0;i<args.size();i+=2) {
                     double start = args[i];
                     double end = args[i+1];
+                    c74::max::t_dictionary* stats_dict = c74::max::dictionary_new();
                     stats_range(stats_dict, start, end);
-                    dict_store(summary_dict, i/2, stats_dict);
+                    c74::max::dictionary_appenddictionary(summary_dict, dict_index_key(i/2), reinterpret_cast<c74::max::t_object*>(stats_dict));
                 }
             
             } else {
                 cerr << "args to summary should be pairs of start and end points";
-                
+                c74::max::dictobj_release(summary_dict);
+                return {};
             }
             
-            pluginfo.send("stats", "dictionary",summary_dict.name());
+            pluginfo.send("stats", "dictionary", symbol(name));
+            c74::max::dictobj_release(summary_dict);
             
             return {};
         }
@@ -327,16 +418,18 @@ public:
         
         MIN_FUNCTION {
             if(m_plugin) {
-                dict program_dict { symbol(true) };
-
                 Plugin::ProgramList programs = m_plugin->getPrograms();
 
+                c74::max::t_symbol* name = c74::max::symbol_unique();
+                c74::max::t_dictionary* program_dict = dict_emit_new(name);
+
                 for(auto i=0;i<programs.size();i++) {
-                    program_dict[i] = symbol(programs[i]);
+                    c74::max::dictionary_appendsym(program_dict, dict_index_key(i), c74::max::gensym(programs[i].c_str()));
                 }
-                
-                pluginfo.send("programs", "dictionary", program_dict.name());
-                
+
+                pluginfo.send("programs", "dictionary", symbol(name));
+                c74::max::dictobj_release(program_dict);
+
             } else {
                 cerr << "no vamp plugin loaded" << endl;
             }
@@ -351,27 +444,28 @@ public:
         MIN_FUNCTION {
             if(m_plugin) {
 
-                dict infodict { symbol(true) };
-                infodict["identifier"] = symbol(m_plugin->getIdentifier());
-                infodict["name"] = symbol(m_plugin->getName());
-                infodict["api"] =  (int)m_plugin->getVampApiVersion();
-                infodict["description"] = symbol(m_plugin->getDescription());
-                infodict["maker"] = symbol(m_plugin->getMaker());
-                infodict["copyright"] = symbol(m_plugin->getCopyright());
-                infodict["version"] = m_plugin->getPluginVersion();
+                c74::max::t_symbol* name = c74::max::symbol_unique();
+                c74::max::t_dictionary* infodict = dict_emit_new(name);
+
+                dict_append_sym(infodict, "identifier", m_plugin->getIdentifier());
+                dict_append_sym(infodict, "name", m_plugin->getName());
+                dict_append_long(infodict, "api", (long)m_plugin->getVampApiVersion());
+                dict_append_sym(infodict, "description", m_plugin->getDescription());
+                dict_append_sym(infodict, "maker", m_plugin->getMaker());
+                dict_append_sym(infodict, "copyright", m_plugin->getCopyright());
+                dict_append_long(infodict, "version", m_plugin->getPluginVersion());
                 
                 
-                dict param_dict{ symbol(true) };
+                c74::max::t_dictionary* param_dict = dict_store_sub(infodict, c74::max::gensym("params"));
                 from_params(param_dict);
-                dict_store(infodict, "params", param_dict);
                 
-                dict output_dict { symbol(true) };
+                c74::max::t_dictionary* output_dict = dict_store_sub(infodict, c74::max::gensym("outputs"));
                 from_outputs(output_dict);
-                dict_store(infodict, "outputs", output_dict);
                 
                 
-                
-                pluginfo.send("info", "dictionary", infodict.name());
+
+                pluginfo.send("info", "dictionary", symbol(name));
+                c74::max::dictobj_release(infodict);
             } else {
                 cerr << "no vamp plugin loaded" << endl;
             }
@@ -452,18 +546,20 @@ public:
                     Plugin::OutputList outputs = m_plugin->getOutputDescriptors();
                     Plugin::FeatureSet features;
    
-                    std::map<std::string, dict> feature_dict_map;
+                    std::map<std::string, c74::max::t_dictionary*> feature_dict_map;
                     std::map<std::string, size_t> feature_dict_indices;
-                    dict features_dict { symbol(true) };
+                    c74::max::t_symbol* dict_name = c74::max::symbol_unique();
+                    c74::max::t_dictionary* features_dict = dict_emit_new(dict_name);
                 
 
                     if (outputs.empty()) {
                         cerr << "ERROR: Plugin has no outputs!" << endl;
+                        c74::max::dictobj_release(features_dict);
                         goto out;
                     }
                     
                     for(auto i=0;i<outputs.size();i++) {
-                        feature_dict_map[outputs[i].identifier] = dict(symbol(true));
+                        feature_dict_map[outputs[i].identifier] = dict_store_sub(features_dict, c74::max::gensym(outputs[i].identifier.c_str()));
                         feature_dict_indices[outputs[i].identifier] = 0;
                     }
 
@@ -471,6 +567,7 @@ public:
                         cerr << "ERROR: Plugin initialise (channels = " << channels
                              << ", step_size = " << step_size << ", block_size = "
                              << block_size << ") failed." << endl;
+                        c74::max::dictobj_release(features_dict);
                         goto out;
                     }
                     
@@ -528,13 +625,8 @@ public:
                         
                     }
                     
-                    for(std::map<std::string, dict>::iterator it = feature_dict_map.begin(); it!=feature_dict_map.end();++it) {
-                        std::string s = it->first;
-                        dict_store(features_dict, s, it->second);
-                    }
-
-                    
-                    analysis.send("dictionary", features_dict.name());
+                    analysis.send("dictionary", symbol(dict_name));
+                    c74::max::dictobj_release(features_dict);
                     
                     for(auto i=0;i<channels;i++) {
                         delete plugbuf[i];
@@ -565,17 +657,6 @@ private:
     std::unique_ptr<Plugin> m_plugin { nullptr };
     std::string m_plugid ;
     std::map<std::string, std::vector<Plugin::Feature>> m_feature_vec;
-
-    // min-api v0.6.9's dict[key] returns an atom_reference whose
-    // operator= accepts only symbol/int/long/double/t_object*, and the
-    // explicit dict->t_object* conversion RETAINS (a leaked reference
-    // per call). Store nested dicts through the raw Max API instead --
-    // dictionary_appenddictionary retains the child itself, so ownership
-    // stays with the min::dict wrappers.
-    static void dict_store(dict& parent, symbol key, const dict& value) {
-        c74::max::dictionary_appenddictionary(parent.instance(), key,
-            reinterpret_cast<c74::max::t_object*>(value.instance()));
-    }
     
     void load_plug (std::string plugname) {
             double sr = 48000.0;
@@ -606,21 +687,21 @@ private:
  
     
     
-    void from_outputs(dict& output_dict) {
+    void from_outputs(c74::max::t_dictionary* output_dict) {
         std::vector<std::string> samp_type = {"one-sample-per-step", "fixed", "variable"};
 
         Plugin::OutputList outputs = m_plugin->getOutputDescriptors();
 
         for(Plugin::OutputList::iterator it = outputs.begin();it!=outputs.end();++it) {
             Plugin::OutputDescriptor desc = *it;
-            dict outputdesc_dict { symbol(true) };
+            c74::max::t_dictionary* outputdesc_dict = dict_store_sub(output_dict, c74::max::gensym(desc.identifier.c_str()));
             bool binNamesBlank = true;
 
-            outputdesc_dict["name"] = symbol(desc.name) ;
-            outputdesc_dict["description"] = symbol(desc.description);
-            outputdesc_dict["unit"] = symbol(desc.unit);
-            outputdesc_dict["hasFixedBinCount"] = desc.hasFixedBinCount;
-            outputdesc_dict["binCount"] = (int)desc.binCount;
+            dict_append_sym(outputdesc_dict, "name", desc.name);
+            dict_append_sym(outputdesc_dict, "description", desc.description);
+            dict_append_sym(outputdesc_dict, "unit", desc.unit);
+            dict_append_long(outputdesc_dict, "hasFixedBinCount", desc.hasFixedBinCount);
+            dict_append_long(outputdesc_dict, "binCount", (long)desc.binCount);
 
             std::vector<std::string> binNames = desc.binNames;
 
@@ -635,73 +716,66 @@ private:
             }
 
             if(binNames.size() > 0 && !binNamesBlank) {
-                dict binnames_dict { symbol(true) };
+                c74::max::t_dictionary* binnames_dict = dict_store_sub(outputdesc_dict, c74::max::gensym("binNames"));
                 for(auto i=0;i<binNames.size();i++) {
-                    binnames_dict[i] = symbol(binNames[i]);
+                    c74::max::dictionary_appendsym(binnames_dict, dict_index_key(i), c74::max::gensym(binNames[i].c_str()));
                 }
-                dict_store(outputdesc_dict, "binNames", binnames_dict);
             }
 
-            outputdesc_dict["hasKnownExtents"] = desc.hasKnownExtents ;
+            dict_append_long(outputdesc_dict, "hasKnownExtents", desc.hasKnownExtents);
 
             if(desc.hasKnownExtents) {
-                outputdesc_dict["minValue"] = desc.minValue;
-                outputdesc_dict["maxValue"] = desc.maxValue;
+                dict_append_float(outputdesc_dict, "minValue", desc.minValue);
+                dict_append_float(outputdesc_dict, "maxValue", desc.maxValue);
             }
 
-            outputdesc_dict["isQuantized"] = desc.isQuantized;
+            dict_append_long(outputdesc_dict, "isQuantized", desc.isQuantized);
 
             if(desc.isQuantized) {
-                outputdesc_dict["quantizeStep"] = desc.quantizeStep;
+                dict_append_float(outputdesc_dict, "quantizeStep", desc.quantizeStep);
             }
 
 
-            outputdesc_dict["sampleType"] = symbol(samp_type[desc.sampleType]);
-            outputdesc_dict["sampleRate"] = desc.sampleRate;
-            outputdesc_dict["hasDuration"] =  desc.hasDuration;
-
-            dict_store(output_dict, desc.identifier, outputdesc_dict);
+            dict_append_sym(outputdesc_dict, "sampleType", samp_type[desc.sampleType]);
+            dict_append_float(outputdesc_dict, "sampleRate", desc.sampleRate);
+            dict_append_long(outputdesc_dict, "hasDuration",  desc.hasDuration);
         }
     }
 
-    void from_params(dict& param_dict) {
+    void from_params(c74::max::t_dictionary* param_dict) {
         Plugin::ParameterList params = m_plugin->getParameterDescriptors();
 
         for(Plugin::ParameterList::iterator it = params.begin();it!=params.end();++it) {
             Plugin::ParameterDescriptor desc = *it;
 
-            dict outputdesc { symbol(true) };
+            c74::max::t_dictionary* outputdesc = dict_store_sub(param_dict, c74::max::gensym(desc.identifier.c_str()));
 
-            outputdesc["name"] = symbol(desc.name) ;
-            outputdesc["description"] = symbol(desc.description);
-            outputdesc["unit"] = symbol(desc.unit);
-            outputdesc["minValue"] = desc.minValue;
-            outputdesc["maxValue"] = desc.maxValue;
-            outputdesc["defaultValue"] = desc.defaultValue;
-            outputdesc["defaultValue"] = desc.defaultValue;
-            outputdesc["quantizeStep"] = desc.quantizeStep;
-            outputdesc["isQuantized"] = desc.isQuantized;
+            dict_append_sym(outputdesc, "name", desc.name);
+            dict_append_sym(outputdesc, "description", desc.description);
+            dict_append_sym(outputdesc, "unit", desc.unit);
+            dict_append_float(outputdesc, "minValue", desc.minValue);
+            dict_append_float(outputdesc, "maxValue", desc.maxValue);
+            dict_append_float(outputdesc, "defaultValue", desc.defaultValue);
+            dict_append_float(outputdesc, "quantizeStep", desc.quantizeStep);
+            dict_append_long(outputdesc, "isQuantized", desc.isQuantized);
 
             if(desc.isQuantized) {
                 std::vector<std::string> valueNames = desc.valueNames;
-                dict valuenames { symbol(true) };
 
                 if(valueNames.size() != 0) {
+                    c74::max::t_dictionary* valuenames = dict_store_sub(outputdesc, c74::max::gensym("valueNames"));
                     int j = 0;
                     for(std::vector<std::string>::iterator stit = valueNames.begin(); stit != valueNames.end(); ++stit) {
-                        valuenames[j++] = symbol(*stit);
+                        c74::max::dictionary_appendsym(valuenames, dict_index_key(j++), c74::max::gensym(stit->c_str()));
                     }
-                    dict_store(outputdesc, "valueNames", valuenames);
                 }
                 
             }
-
-            dict_store(param_dict, desc.identifier, outputdesc);
         }
     }
     
     
-    void from_features(std::map<std::string, dict>& feature_dict_map,
+    void from_features(std::map<std::string, c74::max::t_dictionary*>& feature_dict_map,
                        std::map<std::string, size_t>& feature_dict_indices,
                        Plugin::FeatureSet& feature_set,
                        int frame, int sr) {
@@ -717,7 +791,7 @@ private:
                 static int featureCount = -1;
                 RealTime rt;
                 bool haveRt = false;
-                dict feature_dict { symbol(true) };//hold individual feature in feature list
+                c74::max::t_dictionary* feature_dict = nullptr; //hold individual feature in feature list
 
                 if (desc.sampleType == Plugin::OutputDescriptor::VariableSampleRate) {
                     rt = f.timestamp;
@@ -735,39 +809,37 @@ private:
                 if (!haveRt) {
                     rt = RealTime::frame2RealTime(frame, sr);
                 }
+
+                size_t pos = feature_dict_indices[desc.identifier];
+                feature_dict = dict_store_sub(feature_dict_map[desc.identifier], dict_index_key((long)pos));
+                feature_dict_indices[desc.identifier] = pos + 1;
+
+                dict_append_float(feature_dict, "timestamp", std::stod(rt.toString()));
         
-                feature_dict["timestamp"] = std::stod(rt.toString());
-        
-                feature_dict["hasDuration"] = f.hasDuration;
+                dict_append_long(feature_dict, "hasDuration", f.hasDuration);
                 
                 if (f.hasDuration) {
                     rt = f.duration;
-                    feature_dict["duration"] = std::stod(rt.toString());
+                    dict_append_float(feature_dict, "duration", std::stod(rt.toString()));
     
                 }
                 
                 if(f.label.size() > 0) {
-                    feature_dict["label"] = symbol(f.label);//is this ever not blank?
+                    dict_append_sym(feature_dict, "label", f.label);//is this ever not blank?
                 }
         
-                dict values_dict { symbol(true) };
+                c74::max::t_dictionary* values_dict = dict_store_sub(feature_dict, c74::max::gensym("values"));
                 std::vector<float> values = f.values;
                 int v = 0;
                 for(std::vector<float>::iterator vit = values.begin();vit != values.end();++vit) {
-                    values_dict[v++] = *vit;
+                    c74::max::dictionary_appendfloat(values_dict, dict_index_key(v++), *vit);
                 }
-                
-                dict_store(feature_dict, "values", values_dict);
-
-                size_t pos = feature_dict_indices[desc.identifier];
-                dict_store(feature_dict_map[desc.identifier], static_cast<int>(pos), feature_dict);
-                feature_dict_indices[desc.identifier] = pos + 1;
 
             }
         }
     }
     
-    void from_features_summarize(std::map<std::string, dict>& feature_dict_map,
+    void from_features_summarize(std::map<std::string, c74::max::t_dictionary*>& feature_dict_map,
                                  std::map<std::string, size_t>& feature_dict_indices,
                                  std::map<std::string, std::vector<Plugin::Feature>>& feature_vec,
                                  Plugin::FeatureSet& feature_set,
@@ -784,7 +856,7 @@ private:
                 static int featureCount = -1;
                 RealTime rt;
                 bool haveRt = false;
-                dict feature_dict { symbol(true) };//hold individual feature in feature list
+                c74::max::t_dictionary* feature_dict = nullptr; //hold individual feature in feature list
 
                 if (desc.sampleType == Plugin::OutputDescriptor::VariableSampleRate) {
                     rt = f.timestamp;
@@ -802,48 +874,47 @@ private:
                 if (!haveRt) {
                     rt = RealTime::frame2RealTime(frame, sr);
                 }
+
+                size_t pos = feature_dict_indices[desc.identifier];
+                feature_dict = dict_store_sub(feature_dict_map[desc.identifier], dict_index_key((long)pos));
+                feature_dict_indices[desc.identifier] = pos + 1;
         
-                feature_dict["timestamp"] = std::stod(rt.toString());
+                dict_append_float(feature_dict, "timestamp", std::stod(rt.toString()));
                 //adjust feature timestamp to computed
                 f.timestamp = rt;
         
-                feature_dict["hasDuration"] = f.hasDuration;
+                dict_append_long(feature_dict, "hasDuration", f.hasDuration);
                 
                 if (f.hasDuration) {
                     rt = f.duration;
-                    feature_dict["duration"] = std::stod(rt.toString());
+                    dict_append_float(feature_dict, "duration", std::stod(rt.toString()));
     
                 }
                 
                 if(f.label.size() > 0) {
-                    feature_dict["label"] = symbol(f.label);//is this ever not blank?
+                    dict_append_sym(feature_dict, "label", f.label);//is this ever not blank?
                 }
         
-                dict values_dict { symbol(true) };
+                c74::max::t_dictionary* values_dict = dict_store_sub(feature_dict, c74::max::gensym("values"));
                 std::vector<float> values = f.values;
                 int v = 0;
                 for(std::vector<float>::iterator vit = values.begin();vit != values.end();++vit) {
-                    values_dict[v++] = *vit;
+                    c74::max::dictionary_appendfloat(values_dict, dict_index_key(v++), *vit);
                 }
-                
-                dict_store(feature_dict, "values", values_dict);
 
-                size_t pos = feature_dict_indices[desc.identifier];
-                dict_store(feature_dict_map[desc.identifier], static_cast<int>(pos), feature_dict);
-                feature_dict_indices[desc.identifier] = pos + 1;
                 feature_vec[desc.identifier].push_back(f);
 
             }
         }
     }
     
-    void stats_buffer(dict& summary_dict) {
+    void stats_buffer(c74::max::t_dictionary* summary_dict) {
         
         Plugin::OutputList outputs = m_plugin->getOutputDescriptors();
         buffer_lock<false> b {m_buffer};
         
-        summary_dict["timestamp"] = 0.0;
-        summary_dict["duration"] = b.length_in_seconds();
+        dict_append_float(summary_dict, "timestamp", 0.0);
+        dict_append_float(summary_dict, "duration", b.length_in_seconds());
         
         for(auto i=0;i<outputs.size();i++) {
             Plugin::OutputDescriptor desc = outputs[i];
@@ -855,7 +926,6 @@ private:
                     stats.push_back(running_stats<float>());
                 }
                 
-                dict stats_dict { symbol(true) };
                 // this is more complicated than it first appears.
                 // i don't want to fiddle around with durations and calculating different segments
                 // so going to pretend that the feature is sampled at fixed rate even if it is not to get stats
@@ -911,8 +981,7 @@ private:
                     
                 }
                 
-                
-                c74::max::t_dictionary* max_dict = stats_dict.instance();
+                c74::max::t_dictionary* stats_dict = dict_store_sub(summary_dict, c74::max::gensym(id.c_str()));
 
                 try {
                     atoms res;
@@ -920,7 +989,7 @@ private:
                         res.push_back(stats[r].mean());
                     }
 
-                    c74::max::dictionary_appendatoms(max_dict, symbol("mean"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("mean"), res.size(), res.data());
                 }
                 catch(const std::out_of_range& e) {}
                 
@@ -930,7 +999,7 @@ private:
                     for(auto r=0;r<desc.binCount;r++) {
                         res.push_back(stats[r].min());
                     }
-                    c74::max::dictionary_appendatoms(max_dict, symbol("min"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("min"), res.size(), res.data());
 
                 }catch(const std::out_of_range& e) {}
                 
@@ -941,7 +1010,7 @@ private:
                         res.push_back(stats[r].max());
                     }
             
-                    c74::max::dictionary_appendatoms(max_dict, symbol("max"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("max"), res.size(), res.data());
 
                 } catch(const std::out_of_range& e) {}
                 
@@ -951,7 +1020,7 @@ private:
                         res.push_back(stats[r].variance());
                     }
             
-                    c74::max::dictionary_appendatoms(max_dict, symbol("variance"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("variance"), res.size(), res.data());
 
                 } catch(const std::out_of_range& e) {}
                 
@@ -961,7 +1030,7 @@ private:
                         res.push_back(stats[r].stddev());
                     }
             
-                    c74::max::dictionary_appendatoms(max_dict, symbol("stddev"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("stddev"), res.size(), res.data());
                 
                 } catch(const std::out_of_range& e) {}
                 
@@ -971,7 +1040,7 @@ private:
                         res.push_back(stats[r].skewness());
                     }
             
-                    c74::max::dictionary_appendatoms(max_dict, symbol("skewness"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("skewness"), res.size(), res.data());
                 } catch(const std::out_of_range& e) {}
                 
                 try {
@@ -980,15 +1049,13 @@ private:
                         res.push_back(stats[r].ex_kurtosis());
                     }
             
-                    c74::max::dictionary_appendatoms(max_dict, symbol("kurtosis"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("kurtosis"), res.size(), res.data());
                 } catch(const std::out_of_range& e) {}
-                
-                dict_store(summary_dict, id, stats_dict);
             }
         }
     }
     
-    void stats_range(dict& summary_dict, double start, double end) {
+    void stats_range(c74::max::t_dictionary* summary_dict, double start, double end) {
         Plugin::OutputList outputs = m_plugin->getOutputDescriptors();
         buffer_lock<false> b {m_buffer};
         
@@ -1009,8 +1076,8 @@ private:
             end_time = b.length_in_seconds();
         }
         
-        summary_dict["timestamp"] = start_time;
-        summary_dict["duration"] = end_time - start_time;
+        dict_append_float(summary_dict, "timestamp", start_time);
+        dict_append_float(summary_dict, "duration", end_time - start_time);
         
         for(auto i=0;i<outputs.size();i++) {
             Plugin::OutputDescriptor desc = outputs[i];
@@ -1023,7 +1090,6 @@ private:
                     stats.push_back(running_stats<float>());
                 }
             
-                dict stats_dict { symbol(true) };
                 // this is more complicated than it first appears.
                 // i don't want to fiddle around with durations and calculating different segments
                 // so going to pretend that the feature is sampled at fixed rate even if it is not to get stats
@@ -1087,14 +1153,14 @@ private:
                     }
 
                 }
-                c74::max::t_dictionary* max_dict = stats_dict.instance();
+                c74::max::t_dictionary* stats_dict = dict_store_sub(summary_dict, c74::max::gensym(id.c_str()));
 
                 try {
                     atoms res;
                     for(auto r=0;r<desc.binCount;r++) {
                         res.push_back(stats[r].mean());
                     }
-                    c74::max::dictionary_appendatoms(max_dict, symbol("mean"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("mean"), res.size(), res.data());
                 }
                 
                 catch(const std::out_of_range& e) {}
@@ -1105,7 +1171,7 @@ private:
                     for(auto r=0;r<desc.binCount;r++) {
                         res.push_back(stats[r].min());
                     }
-                    c74::max::dictionary_appendatoms(max_dict, symbol("min"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("min"), res.size(), res.data());
 
                 }catch(const std::out_of_range& e) {}
                 
@@ -1115,7 +1181,7 @@ private:
                     for(auto r=0;r<desc.binCount;r++) {
                         res.push_back(stats[r].max());
                     }
-                    c74::max::dictionary_appendatoms(max_dict, symbol("max"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("max"), res.size(), res.data());
 
                 } catch(const std::out_of_range& e) {}
                 
@@ -1124,7 +1190,7 @@ private:
                     for(auto r=0;r<desc.binCount;r++) {
                         res.push_back(stats[r].variance());
                     }
-                    c74::max::dictionary_appendatoms(max_dict, symbol("variance"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("variance"), res.size(), res.data());
 
                 } catch(const std::out_of_range& e) {}
                 
@@ -1133,7 +1199,7 @@ private:
                     for(auto r=0;r<desc.binCount;r++) {
                         res.push_back(stats[r].stddev());
                     }
-                    c74::max::dictionary_appendatoms(max_dict, symbol("stddev"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("stddev"), res.size(), res.data());
                 
                 } catch(const std::out_of_range& e) {}
                 
@@ -1142,7 +1208,7 @@ private:
                     for(auto r=0;r<desc.binCount;r++) {
                         res.push_back(stats[r].skewness());
                     }
-                    c74::max::dictionary_appendatoms(max_dict, symbol("skewness"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("skewness"), res.size(), res.data());
                 } catch(const std::out_of_range& e) {}
                 
                 try {
@@ -1150,10 +1216,9 @@ private:
                     for(auto r=0;r<desc.binCount;r++) {
                         res.push_back(stats[r].ex_kurtosis());
                     }
-                    c74::max::dictionary_appendatoms(max_dict, symbol("kurtosis"), res.size(), res.data());
+                    c74::max::dictionary_appendatoms(stats_dict, c74::max::gensym("kurtosis"), res.size(), res.data());
                 } catch(const std::out_of_range& e) {}
                 
-                dict_store(summary_dict, id, stats_dict);
             }
         }
     }
